@@ -1,0 +1,80 @@
+name: Deploy To ECS
+
+on:
+push:
+branches:
+- main
+
+workflow_dispatch:
+
+permissions:
+contents: read
+id-token: write
+
+env:
+AWS_REGION: ${{ vars.AWS_REGION }}
+PROJECT_NAME: ${{ vars.PROJECT_NAME }}
+TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+TF_STATE_KEY: ${{ vars.TF_STATE_KEY }}
+AWS_ROLE_TO_ASSUME: ${{ vars.AWS_ROLE_TO_ASSUME }}
+
+jobs:
+deploy:
+runs-on: ubuntu-latest
+
+```
+steps:
+  - name: Checkout Repository
+    uses: actions/checkout@v4
+
+  - name: Configure AWS Credentials
+    uses: aws-actions/configure-aws-credentials@v4
+    with:
+      aws-region: ${{ env.AWS_REGION }}
+      role-to-assume: ${{ env.AWS_ROLE_TO_ASSUME }}
+
+  - name: Setup Terraform
+    uses: hashicorp/setup-terraform@v3
+
+  - name: Create Backend Config
+    run: |
+      cat > infra/terraform/backend.hcl <<EOF
+      bucket = "${TF_STATE_BUCKET}"
+      key    = "${TF_STATE_KEY}"
+      region = "${AWS_REGION}"
+      EOF
+
+  - name: Terraform Init
+    working-directory: infra/terraform
+    run: terraform init -backend-config=backend.hcl
+
+  - name: Terraform Apply
+    working-directory: infra/terraform
+    run: |
+      terraform apply -auto-approve \
+      -var="aws_region=${AWS_REGION}" \
+      -var="project_name=${PROJECT_NAME}"
+
+  - name: Get AWS Account ID
+    id: aws
+    run: |
+      echo "account_id=$(aws sts get-caller-identity --query Account --output text)" >> $GITHUB_OUTPUT
+
+  - name: Login to ECR
+    uses: aws-actions/amazon-ecr-login@v2
+
+  - name: Build Docker Image
+    run: |
+      IMAGE_URI=${{ steps.aws.outputs.account_id }}.dkr.ecr.${AWS_REGION}.amazonaws.com/${PROJECT_NAME}-compiler-app:latest
+
+      docker build -t $IMAGE_URI .
+      docker push $IMAGE_URI
+
+  - name: Force ECS Deployment
+    run: |
+      aws ecs update-service \
+        --cluster ${PROJECT_NAME}-cluster \
+        --service ${PROJECT_NAME}-service \
+        --force-new-deployment \
+        --region ${AWS_REGION}
+```
