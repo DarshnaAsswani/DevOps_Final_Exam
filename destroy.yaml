@@ -1,0 +1,68 @@
+name: Destroy AWS Infrastructure
+
+on:
+workflow_dispatch:
+
+permissions:
+contents: read
+id-token: write
+
+env:
+AWS_REGION: ${{ vars.AWS_REGION }}
+PROJECT_NAME: ${{ vars.PROJECT_NAME }}
+TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+TF_STATE_KEY: ${{ vars.TF_STATE_KEY }}
+AWS_ROLE_TO_ASSUME: ${{ vars.AWS_ROLE_TO_ASSUME }}
+
+jobs:
+destroy:
+runs-on: ubuntu-latest
+
+```
+steps:
+  - name: Checkout Repository
+    uses: actions/checkout@v4
+
+  - name: Configure AWS Credentials
+    uses: aws-actions/configure-aws-credentials@v4
+    with:
+      aws-region: ${{ env.AWS_REGION }}
+      role-to-assume: ${{ env.AWS_ROLE_TO_ASSUME }}
+
+  - name: Setup Terraform
+    uses: hashicorp/setup-terraform@v3
+
+  - name: Create Backend Config
+    run: |
+      cat > infra/terraform/backend.hcl <<EOF
+      bucket = "${TF_STATE_BUCKET}"
+      key    = "${TF_STATE_KEY}"
+      region = "${AWS_REGION}"
+      EOF
+
+  - name: Terraform Init
+    working-directory: infra/terraform
+    run: terraform init -backend-config=backend.hcl
+
+  - name: Delete ECR Repository
+    run: |
+      aws ecr delete-repository \
+        --repository-name ${PROJECT_NAME}-compiler-app \
+        --force \
+        --region ${AWS_REGION} || true
+
+  - name: Terraform Destroy
+    working-directory: infra/terraform
+    run: |
+      terraform destroy -auto-approve \
+      -var="aws_region=${AWS_REGION}" \
+      -var="project_name=${PROJECT_NAME}"
+
+  - name: Remove Terraform State
+    run: |
+      aws s3 rm s3://${TF_STATE_BUCKET}/${TF_STATE_KEY} || true
+
+  - name: Delete Backend Bucket
+    run: |
+      aws s3 rb s3://${TF_STATE_BUCKET} --force || true
+```
